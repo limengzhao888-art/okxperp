@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "okx-perp-watch"
+version = "0.1.0"
+description = "Read-only price alerts for OKX perpetual swaps (no API key)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Mengzhao Li" }]
+keywords = ["okx", "perpetual", "price-alert", "monitoring"]
+
+[project.scripts]
+okx-perp-watch = "okx_perp_watch:main"
+
+[tool.setuptools]
+py-modules = ["okx_perp_watch"]
