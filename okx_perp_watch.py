@@ -21,9 +21,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 OKX_TICKER_URL = "https://www.okx.com/api/v5/market/ticker?instId={inst_id}"
+OKX_MARK_PRICE_URL = (
+    "https://www.okx.com/api/v5/public/mark-price?instType=SWAP&instId={inst_id}"
+)
+PRICE_SOURCES = ("last", "mark")
 # OKX's public endpoint rejects requests without a browser-like User-Agent.
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -44,6 +48,9 @@ class Watch:
     price_below: float | None = None
     price_above: float | None = None
     pct_change: float | None = None
+    # "last" = last traded price; "mark" = mark price (the price OKX uses
+    # for TP/SL triggers and liquidation checks).
+    price_source: str = "last"
 
 
 @dataclass
@@ -52,6 +59,7 @@ class Alert:
     kind: str  # "price_below" | "price_above" | "pct_change"
     price: float
     detail: str
+    price_source: str = "last"
 
     def to_dict(self) -> dict:
         return {
@@ -59,6 +67,7 @@ class Alert:
             "kind": self.kind,
             "price": self.price,
             "detail": self.detail,
+            "price_source": self.price_source,
         }
 
 
@@ -73,15 +82,26 @@ class Config:
 def load_config(path: str | Path) -> Config:
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     watches = []
+    seen: set[tuple[str, str]] = set()
     for item in raw.get("symbols", []):
         inst_id = item.get("inst_id")
         if not inst_id:
             raise ValueError("each symbol needs an inst_id, e.g. BTC-USDT-SWAP")
+        price_source = item.get("price_source", "last")
+        if price_source not in PRICE_SOURCES:
+            raise ValueError(
+                f"{inst_id}: price_source must be one of {PRICE_SOURCES}, "
+                f"got {price_source!r}"
+            )
+        if (inst_id, price_source) in seen:
+            raise ValueError(f"{inst_id}: duplicate symbol with price_source={price_source}")
+        seen.add((inst_id, price_source))
         watch = Watch(
             inst_id=inst_id,
             price_below=item.get("price_below"),
             price_above=item.get("price_above"),
             pct_change=item.get("pct_change"),
+            price_source=price_source,
         )
         if (
             watch.price_below is None
@@ -112,16 +132,42 @@ def parse_ticker(payload: dict, inst_id: str) -> float:
     return float(data[0]["last"])
 
 
-def fetch_price(inst_id: str, timeout: float = 10.0, retries: int = 2) -> float:
-    """Fetch the last price from OKX's public endpoint (no API key needed)."""
-    url = OKX_TICKER_URL.format(inst_id=inst_id)
+def parse_mark_price(payload: dict, inst_id: str) -> float:
+    """Extract the mark price from an OKX mark-price response."""
+    if payload.get("code") != "0":
+        raise ValueError(f"OKX error for {inst_id}: {payload.get('msg')}")
+    data = payload.get("data") or []
+    if not data:
+        raise ValueError(f"OKX returned no mark-price data for {inst_id}")
+    return float(data[0]["markPx"])
+
+
+def fetch_price(
+    inst_id: str,
+    timeout: float = 10.0,
+    retries: int = 2,
+    price_source: str = "last",
+) -> float:
+    """Fetch a price from OKX's public endpoints (no API key needed).
+
+    price_source="last" reads the last traded price from the ticker
+    endpoint; "mark" reads the mark price OKX uses for TP/SL triggers.
+    """
+    if price_source not in PRICE_SOURCES:
+        raise ValueError(f"price_source must be one of {PRICE_SOURCES}")
+    if price_source == "mark":
+        url = OKX_MARK_PRICE_URL.format(inst_id=inst_id)
+        parse = parse_mark_price
+    else:
+        url = OKX_TICKER_URL.format(inst_id=inst_id)
+        parse = parse_ticker
     last_error: Exception | None = None
     for attempt in range(retries + 1):
         request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
-            return parse_ticker(payload, inst_id)
+            return parse(payload, inst_id)
         except (urllib.error.URLError, TimeoutError, ValueError) as exc:
             last_error = exc
             if attempt < retries:
@@ -149,10 +195,20 @@ def evaluate(
     symbols_state = state.setdefault("symbols", {})
 
     for watch in watches:
-        price = prices.get(watch.inst_id)
+        price = prices.get(f"{watch.inst_id}#{watch.price_source}")
+        if price is None:
+            price = prices.get(watch.inst_id)
         if price is None:
             continue
-        entry = symbols_state.setdefault(watch.inst_id, {})
+        # Keep last-price and mark-price state apart: baselines and re-arm
+        # flags from one source must not trigger alerts for the other.
+        # The plain key stays for "last" so old state files keep working.
+        state_key = (
+            watch.inst_id
+            if watch.price_source == "last"
+            else f"{watch.inst_id}#{watch.price_source}"
+        )
+        entry = symbols_state.setdefault(state_key, {})
         last_alert_at = entry.get("last_alert_at")
         in_cooldown = (
             last_alert_at is not None and now - last_alert_at < cooldown_seconds
@@ -167,7 +223,9 @@ def evaluate(
                         watch.inst_id,
                         "price_below",
                         price,
-                        f"{watch.inst_id} {price} <= level {watch.price_below}",
+                        f"{watch.inst_id} {price} <= level {watch.price_below}"
+                        f" ({watch.price_source} price)",
+                        price_source=watch.price_source,
                     )
                 )
             entry["below_active"] = inside
@@ -180,7 +238,9 @@ def evaluate(
                         watch.inst_id,
                         "price_above",
                         price,
-                        f"{watch.inst_id} {price} >= level {watch.price_above}",
+                        f"{watch.inst_id} {price} >= level {watch.price_above}"
+                        f" ({watch.price_source} price)",
+                        price_source=watch.price_source,
                     )
                 )
             entry["above_active"] = inside
@@ -198,7 +258,9 @@ def evaluate(
                             "pct_change",
                             price,
                             f"{watch.inst_id} moved {change:+.2f}% "
-                            f"from {baseline} to {price}",
+                            f"from {baseline} to {price}"
+                            f" ({watch.price_source} price)",
+                            price_source=watch.price_source,
                         )
                     )
                     entry["baseline"] = price
@@ -264,9 +326,14 @@ def check_once(
                     f"no demo price for {watch.inst_id}; "
                     "pass --demo-prices INST=PRICE,..."
                 )
-            prices[watch.inst_id] = sample[watch.inst_id]
+            price = sample[watch.inst_id]
         else:
-            prices[watch.inst_id] = fetch_price(watch.inst_id)
+            price = fetch_price(watch.inst_id, price_source=watch.price_source)
+        # evaluate() looks prices up by inst_id; when the same symbol is
+        # watched on both sources the later fetch would win, so key dual
+        # entries by source as well and let evaluate fall back per watch.
+        prices[watch.inst_id] = price
+        prices[f"{watch.inst_id}#{watch.price_source}"] = price
     alerts = evaluate(
         config.watches, prices, state, cooldown_seconds=config.cooldown_seconds
     )
@@ -335,14 +402,18 @@ def main(argv: list[str] | None = None) -> int:
                 json.dumps(
                     {
                         "checked_at": stamp,
-                        "prices": prices,
+                        "prices": {
+                            k: v for k, v in prices.items() if "#" not in k
+                        },
                         "alerts": [alert.to_dict() for alert in alerts],
                     },
                     ensure_ascii=False,
                 )
             )
         else:
-            summary = ", ".join(f"{k} {v}" for k, v in prices.items())
+            summary = ", ".join(
+                f"{k} {v}" for k, v in prices.items() if "#" not in k
+            )
             print(f"[{stamp}] {summary}")
             for alert in alerts:
                 print(f"  ALERT {alert.detail}")
