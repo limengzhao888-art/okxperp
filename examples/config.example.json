@@ -1,1 +1,24 @@
-{"cooldown_seconds":3600,"state_file":".okx-perp-watch-state.json","symbols":[{"inst_id":"BTC-USDT-SWAP","pct_change":1.5,"price_below":44000},{"inst_id":"ETH-USDT-SWAP","pct_change":2.0,"price_above":3500},{"inst_id":"AXTI-USDT-SWAP","pct_change":3.0,"price_above":44.0,"price_below":38.5}],"webhook_url":null}
+{
+  "symbols": [
+    {
+      "inst_id": "BTC-USDT-SWAP",
+      "price_below": 44000,
+      "pct_change": 1.5
+    },
+    {
+      "inst_id": "ETH-USDT-SWAP",
+      "price_above": 3500,
+      "pct_change": 2.0
+    },
+    {
+      "inst_id": "AXTI-USDT-SWAP",
+      "price_below": 38.5,
+      "price_above": 44.0,
+      "pct_change": 3.0,
+      "price_source": "mark"
+    }
+  ],
+  "webhook_url": null,
+  "state_file": ".okx-perp-watch-state.json",
+  "cooldown_seconds": 3600
+}
