@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0 - 2026-12-21
+
+- Mark-price mode: per-symbol `price_source` (`"last"` by default, or
+  `"mark"` for the mark price OKX uses for TP/SL triggers), read from the
+  public mark-price endpoint. Last/mark state is kept separate, and alerts
+  report which price source fired.
+- Config validation: unknown `price_source` values and duplicate
+  symbol+source entries are rejected with a clear error.
+
 ## 0.1.0 - 2026-12-20
 
 - Initial release.
