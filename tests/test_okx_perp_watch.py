@@ -13,6 +13,7 @@ from okx_perp_watch import (
     evaluate,
     load_config,
     parse_demo_prices,
+    parse_mark_price,
     parse_ticker,
 )
 
@@ -29,6 +30,16 @@ class ParseTickerTest(unittest.TestCase):
     def test_raises_on_empty_data(self):
         with self.assertRaises(ValueError):
             parse_ticker({"code": "0", "data": []}, "BTC-USDT-SWAP")
+
+
+class ParseMarkPriceTest(unittest.TestCase):
+    def test_extracts_mark_price(self):
+        payload = {"code": "0", "data": [{"instId": "AXTI-USDT-SWAP", "markPx": "40.64"}]}
+        self.assertEqual(parse_mark_price(payload, "AXTI-USDT-SWAP"), 40.64)
+
+    def test_raises_on_empty_data(self):
+        with self.assertRaises(ValueError):
+            parse_mark_price({"code": "0", "data": []}, "AXTI-USDT-SWAP")
 
 
 class EvaluateTest(unittest.TestCase):
@@ -80,6 +91,28 @@ class EvaluateTest(unittest.TestCase):
         self.assertEqual(alerts, [])
 
 
+class PriceSourceTest(unittest.TestCase):
+    def test_mark_and_last_state_are_separate(self):
+        watches = [
+            Watch("BTC-USDT-SWAP", pct_change=1.0),
+            Watch("BTC-USDT-SWAP", pct_change=1.0, price_source="mark"),
+        ]
+        state = {}
+        prices = {"BTC-USDT-SWAP#last": 47000, "BTC-USDT-SWAP#mark": 46000}
+        self.assertEqual(evaluate(watches, prices, state, now=0), [])
+        # Only the mark price moves past the threshold.
+        prices = {"BTC-USDT-SWAP#last": 47000, "BTC-USDT-SWAP#mark": 46500}
+        alerts = evaluate(watches, prices, state, now=4000)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0].price_source, "mark")
+        self.assertIn("BTC-USDT-SWAP#mark", state["symbols"])
+
+    def test_mark_level_alert_reports_source(self):
+        watches = [Watch("AXTI-USDT-SWAP", price_below=38.5, price_source="mark")]
+        alerts = evaluate(watches, {"AXTI-USDT-SWAP": 38.0}, {}, now=1000)
+        self.assertEqual(alerts[0].to_dict()["price_source"], "mark")
+
+
 class ConfigTest(unittest.TestCase):
     def write_config(self, payload):
         handle = tempfile.NamedTemporaryFile(
@@ -99,6 +132,36 @@ class ConfigTest(unittest.TestCase):
 
     def test_rejects_symbol_without_rules(self):
         path = self.write_config({"symbols": [{"inst_id": "BTC-USDT-SWAP"}]})
+        with self.assertRaises(ValueError):
+            load_config(path)
+
+    def test_loads_price_source_and_defaults_to_last(self):
+        path = self.write_config(
+            {"symbols": [
+                {"inst_id": "BTC-USDT-SWAP", "price_below": 44000},
+                {"inst_id": "AXTI-USDT-SWAP", "price_below": 38.5,
+                 "price_source": "mark"},
+            ]}
+        )
+        config = load_config(path)
+        self.assertEqual(config.watches[0].price_source, "last")
+        self.assertEqual(config.watches[1].price_source, "mark")
+
+    def test_rejects_unknown_price_source(self):
+        path = self.write_config(
+            {"symbols": [{"inst_id": "BTC-USDT-SWAP", "price_below": 44000,
+                          "price_source": "index"}]}
+        )
+        with self.assertRaises(ValueError):
+            load_config(path)
+
+    def test_rejects_duplicate_symbol_and_source(self):
+        path = self.write_config(
+            {"symbols": [
+                {"inst_id": "BTC-USDT-SWAP", "price_below": 44000},
+                {"inst_id": "BTC-USDT-SWAP", "price_above": 48000},
+            ]}
+        )
         with self.assertRaises(ValueError):
             load_config(path)
 
