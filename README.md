@@ -15,6 +15,9 @@ silent while price sits there, and re-arms when price leaves the zone.
   with automatic re-arm, so no alert spam.
 - **Movement alerts** — `pct_change` since the last alert (baseline resets
   when an alert fires).
+- **Last or mark price** — per symbol, watch the last traded price
+  (default) or the mark price OKX uses for TP/SL triggers
+  (`"price_source": "mark"`).
 - **Cooldown** — per-symbol minimum gap between alerts.
 - **Webhook** — optional POST of alerts as JSON to any URL (chat bots,
   home automation, your own server).
@@ -22,9 +25,10 @@ silent while price sits there, and re-arms when price leaves the zone.
 - **Demo mode** — try it offline with sample prices.
 
 > Monitoring only. This tool cannot trade and is not financial advice.
-> Prices are OKX's last traded price from the public API, not the mark price
-> used for liquidation or TP/SL triggers — always confirm fills in your
-> account before acting.
+> By default prices are OKX's last traded price from the public API; set
+> `"price_source": "mark"` per symbol to watch the mark price used for
+> liquidation or TP/SL triggers instead. Either way, always confirm fills
+> in your account before acting.
 
 ## Quick start
 
@@ -50,7 +54,8 @@ python3 okx_perp_watch.py --config examples/config.example.json --demo \
 {
   "symbols": [
     { "inst_id": "BTC-USDT-SWAP", "price_below": 44000, "pct_change": 1.5 },
-    { "inst_id": "AXTI-USDT-SWAP", "price_below": 38.5, "price_above": 44.0 }
+    { "inst_id": "AXTI-USDT-SWAP", "price_below": 38.5, "price_above": 44.0,
+      "price_source": "mark" }
   ],
   "webhook_url": null,
   "state_file": ".okx-perp-watch-state.json",
@@ -64,6 +69,7 @@ python3 okx_perp_watch.py --config examples/config.example.json --demo \
 | `price_below` | alert when last price is at or below this level |
 | `price_above` | alert when last price is at or above this level |
 | `pct_change` | alert when price moved this many percent since the last alert |
+| `price_source` | `last` (default) or `mark` — which public price to watch |
 | `webhook_url` | optional URL that receives alerts as JSON POST |
 | `state_file` | where baselines / re-arm state are kept between runs |
 | `cooldown_seconds` | minimum seconds between alerts for one symbol |
@@ -85,7 +91,7 @@ python3 -m unittest discover -s tests -v
 ## Roadmap
 
 - [ ] Telegram / Feishu / DingTalk webhook presets
-- [ ] Mark-price mode (in addition to last price)
+- [x] Mark-price mode (in addition to last price)
 - [ ] Funding-rate alerts
 - [ ] Multiple configs / watchlists in one run
 
@@ -100,8 +106,9 @@ okx-perp-watch 是一个只读的价格盯盘提醒工具：不需要 API 密钥
 
 适合挂了限价单、设了观察价位（包括 AXTI 这类股票永续）又不想一直盯盘的人。
 
-注意：行情是公开接口的最新成交价，不是标记价；是否成交请以账户记录为准。
-本工具不构成投资建议。
+注意：默认行情是公开接口的最新成交价；给某个品种加
+`"price_source": "mark"` 可改看标记价（OKX 止盈止损触发用的价格）。
+是否成交请以账户记录为准。本工具不构成投资建议。
 
 ## License
 
