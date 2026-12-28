@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 - 2026-12-28
+
+- Webhook presets: `webhook_preset` (`"generic"` by default, unchanged
+  structured JSON) or `"telegram"` / `"feishu"` / `"dingtalk"` to send
+  alerts as a plain-text message in that platform's bot format. Telegram
+  also takes `webhook_chat_id`; the bot token stays in `webhook_url`.
+- Config validation: unknown `webhook_preset` values are rejected, and the
+  Telegram preset without `webhook_chat_id` is rejected with a clear error.
+
 ## 0.2.0 - 2026-12-21
 
 - Mark-price mode: per-symbol `price_source` (`"last"` by default, or
