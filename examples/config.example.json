@@ -19,6 +19,7 @@
     }
   ],
   "webhook_url": null,
+  "webhook_preset": "generic",
   "state_file": ".okx-perp-watch-state.json",
   "cooldown_seconds": 3600
 }
