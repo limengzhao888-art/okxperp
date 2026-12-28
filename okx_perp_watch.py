@@ -21,13 +21,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 OKX_TICKER_URL = "https://www.okx.com/api/v5/market/ticker?instId={inst_id}"
 OKX_MARK_PRICE_URL = (
     "https://www.okx.com/api/v5/public/mark-price?instType=SWAP&instId={inst_id}"
 )
 PRICE_SOURCES = ("last", "mark")
+WEBHOOK_PRESETS = ("generic", "telegram", "feishu", "dingtalk")
 # OKX's public endpoint rejects requests without a browser-like User-Agent.
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -75,6 +76,12 @@ class Alert:
 class Config:
     watches: list[Watch]
     webhook_url: str | None = None
+    # "generic" posts the structured JSON payload; the chat presets format
+    # the same alerts as a plain-text message for that platform's bot API.
+    webhook_preset: str = "generic"
+    # Telegram only: the chat the bot should message. The bot token stays
+    # in webhook_url (https://api.telegram.org/bot<token>/sendMessage).
+    webhook_chat_id: str | int | None = None
     state_file: str = ".okx-perp-watch-state.json"
     cooldown_seconds: int = 3600
 
@@ -114,9 +121,23 @@ def load_config(path: str | Path) -> Config:
         watches.append(watch)
     if not watches:
         raise ValueError("config has no symbols to watch")
+    webhook_preset = raw.get("webhook_preset", "generic")
+    if webhook_preset not in WEBHOOK_PRESETS:
+        raise ValueError(
+            f"webhook_preset must be one of {WEBHOOK_PRESETS}, "
+            f"got {webhook_preset!r}"
+        )
+    webhook_chat_id = raw.get("webhook_chat_id")
+    if webhook_preset == "telegram" and webhook_chat_id is None:
+        raise ValueError(
+            "webhook_preset 'telegram' needs webhook_chat_id "
+            "(the chat your bot should message)"
+        )
     return Config(
         watches=watches,
         webhook_url=raw.get("webhook_url"),
+        webhook_preset=webhook_preset,
+        webhook_chat_id=webhook_chat_id,
         state_file=raw.get("state_file", ".okx-perp-watch-state.json"),
         cooldown_seconds=int(raw.get("cooldown_seconds", 3600)),
     )
@@ -290,14 +311,52 @@ def save_state(path: str | Path, state: dict) -> None:
     )
 
 
-def send_webhook(url: str, alerts: list[Alert], timeout: float = 10.0) -> None:
-    body = json.dumps(
-        {
+def build_webhook_payload(
+    alerts: list[Alert],
+    preset: str = "generic",
+    chat_id: str | int | None = None,
+) -> dict:
+    """Format alerts for a webhook target.
+
+    "generic" (the default, unchanged since 0.1.0) is a structured JSON
+    object for your own server. The chat presets wrap the same alerts as
+    one plain-text message in each platform's bot format:
+
+    - telegram: Bot API sendMessage; webhook_url carries the bot token,
+      chat_id says which chat to message.
+    - feishu:   custom-bot text message (msg_type/content.text).
+    - dingtalk: custom-bot text message (msgtype/text.content).
+    """
+    if preset not in WEBHOOK_PRESETS:
+        raise ValueError(f"webhook_preset must be one of {WEBHOOK_PRESETS}")
+    if preset == "generic":
+        return {
             "source": "okx-perp-watch",
             "version": __version__,
             "sent_at": datetime.now(timezone.utc).isoformat(),
             "alerts": [alert.to_dict() for alert in alerts],
         }
+    text = "okx-perp-watch alert(s):\n" + "\n".join(
+        f"- {alert.detail}" for alert in alerts
+    )
+    if preset == "telegram":
+        if chat_id is None:
+            raise ValueError("telegram webhook preset needs a chat_id")
+        return {"chat_id": chat_id, "text": text}
+    if preset == "feishu":
+        return {"msg_type": "text", "content": {"text": text}}
+    return {"msgtype": "text", "text": {"content": text}}  # dingtalk
+
+
+def send_webhook(
+    url: str,
+    alerts: list[Alert],
+    timeout: float = 10.0,
+    preset: str = "generic",
+    chat_id: str | int | None = None,
+) -> None:
+    body = json.dumps(
+        build_webhook_payload(alerts, preset=preset, chat_id=chat_id)
     ).encode("utf-8")
     request = urllib.request.Request(
         url,
@@ -420,7 +479,12 @@ def main(argv: list[str] | None = None) -> int:
 
         if alerts and config.webhook_url:
             try:
-                send_webhook(config.webhook_url, alerts)
+                send_webhook(
+                    config.webhook_url,
+                    alerts,
+                    preset=config.webhook_preset,
+                    chat_id=config.webhook_chat_id,
+                )
             except (urllib.error.URLError, TimeoutError) as exc:
                 print(f"webhook failed: {exc}", file=sys.stderr)
 
