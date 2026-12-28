@@ -7,8 +7,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from okx_perp_watch import (
+    Alert,
     Config,
     Watch,
+    build_webhook_payload,
     check_once,
     evaluate,
     load_config,
@@ -169,6 +171,77 @@ class ConfigTest(unittest.TestCase):
         path = self.write_config({"symbols": []})
         with self.assertRaises(ValueError):
             load_config(path)
+
+    def test_webhook_preset_defaults_to_generic(self):
+        path = self.write_config(
+            {"symbols": [{"inst_id": "BTC-USDT-SWAP", "price_below": 44000}]}
+        )
+        config = load_config(path)
+        self.assertEqual(config.webhook_preset, "generic")
+        self.assertIsNone(config.webhook_chat_id)
+
+    def test_rejects_unknown_webhook_preset(self):
+        path = self.write_config(
+            {
+                "symbols": [{"inst_id": "BTC-USDT-SWAP", "price_below": 44000}],
+                "webhook_preset": "slack",
+            }
+        )
+        with self.assertRaises(ValueError):
+            load_config(path)
+
+    def test_telegram_preset_requires_chat_id(self):
+        base = {"symbols": [{"inst_id": "BTC-USDT-SWAP", "price_below": 44000}]}
+        with self.assertRaises(ValueError):
+            load_config(self.write_config({**base, "webhook_preset": "telegram"}))
+        config = load_config(
+            self.write_config(
+                {**base, "webhook_preset": "telegram", "webhook_chat_id": 12345}
+            )
+        )
+        self.assertEqual(config.webhook_chat_id, 12345)
+
+
+class WebhookPayloadTest(unittest.TestCase):
+    def setUp(self):
+        self.alerts = [
+            Alert(
+                "AXTI-USDT-SWAP",
+                "price_below",
+                38.0,
+                "AXTI-USDT-SWAP 38.0 <= level 38.5 (mark price)",
+                price_source="mark",
+            )
+        ]
+
+    def test_generic_payload_keeps_structured_format(self):
+        payload = build_webhook_payload(self.alerts)
+        self.assertEqual(payload["source"], "okx-perp-watch")
+        self.assertEqual(payload["alerts"][0]["kind"], "price_below")
+        self.assertEqual(payload["alerts"][0]["price_source"], "mark")
+
+    def test_telegram_payload(self):
+        payload = build_webhook_payload(
+            self.alerts, preset="telegram", chat_id=12345
+        )
+        self.assertEqual(payload["chat_id"], 12345)
+        self.assertIn("AXTI-USDT-SWAP 38.0 <= level 38.5", payload["text"])
+        with self.assertRaises(ValueError):
+            build_webhook_payload(self.alerts, preset="telegram")
+
+    def test_feishu_payload(self):
+        payload = build_webhook_payload(self.alerts, preset="feishu")
+        self.assertEqual(payload["msg_type"], "text")
+        self.assertIn("AXTI-USDT-SWAP", payload["content"]["text"])
+
+    def test_dingtalk_payload(self):
+        payload = build_webhook_payload(self.alerts, preset="dingtalk")
+        self.assertEqual(payload["msgtype"], "text")
+        self.assertIn("AXTI-USDT-SWAP", payload["text"]["content"])
+
+    def test_unknown_preset_rejected(self):
+        with self.assertRaises(ValueError):
+            build_webhook_payload(self.alerts, preset="slack")
 
 
 class DemoTest(unittest.TestCase):
